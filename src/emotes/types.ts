@@ -74,6 +74,11 @@ export interface MatrixClientLike {
     getJoinedRooms(): Promise<{ joined_rooms: string[] }>;
     getRooms(): MatrixRoomLike[];
     uploadContent(file: Blob, opts?: { name?: string; type?: string }): Promise<{ content_uri: string }>;
+    sendEvent(
+        roomId: string,
+        eventType: string,
+        content: Record<string, unknown>,
+    ): Promise<unknown>;
     sendStateEvent(
         roomId: string,
         eventType: string,

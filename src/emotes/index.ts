@@ -11,6 +11,7 @@ import { injectStyles } from "./styles";
 import { initEmoteRenderer } from "./EmoteRenderer";
 import { initAutocomplete } from "./Autocomplete";
 import { initEmotePicker } from "./EmotePicker";
+import { initReactionPicker } from "./ReactionPicker";
 import { openPackManager } from "./PackManagerUI";
 
 async function init(): Promise<void> {
@@ -36,6 +37,9 @@ async function init(): Promise<void> {
 
     initEmotePicker(() => openPackManager());
     console.log("[Emotes] Emote picker active");
+
+    initReactionPicker();
+    console.log("[Emotes] Reaction picker active");
 
     console.log("[Emotes] Custom emotes engine ready!");
 }
