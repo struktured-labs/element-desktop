@@ -480,6 +480,22 @@ app.on("ready", async () => {
 
     void global.mainWindow.loadURL("vector://vector/webapp/");
 
+    // Inject custom emotes engine (MSC2545) into the renderer after page loads
+    global.mainWindow.webContents.on("did-finish-load", () => {
+        try {
+            const emotesPath = path.join(__dirname, "emotes", "index.js");
+            if (fs.existsSync(emotesPath)) {
+                const emotesScript = fs.readFileSync(emotesPath, "utf-8");
+                void global.mainWindow?.webContents.executeJavaScript(emotesScript);
+                console.log("Custom emotes engine injected");
+            } else {
+                console.log("Custom emotes engine not found at:", emotesPath);
+            }
+        } catch (e) {
+            console.error("Failed to inject custom emotes engine:", e);
+        }
+    });
+
     if (process.platform === "darwin") {
         setupMacosTitleBar(global.mainWindow);
     }

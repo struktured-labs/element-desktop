@@ -15,5 +15,6 @@
         "types": ["node"],
         "strict": true
     },
-    "include": ["./src/**/*.ts", "./src/**/*.cts"]
+    "include": ["./src/**/*.ts", "./src/**/*.cts"],
+    "exclude": ["./src/emotes/**"]
 }

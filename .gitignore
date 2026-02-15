@@ -19,3 +19,6 @@ yarn-error.log
 /scripts/hak/**/*.js
 .DS_Store
 /playwright-report
+setenv.sh
+tmp/
+logs/
