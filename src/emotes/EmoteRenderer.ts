@@ -1,52 +1,60 @@
 /*
  * EmoteRenderer: Renders custom emotes in chat messages.
  * Uses MutationObserver to detect new messages and process:
- * 1. <img data-mx-emoticon> elements (convert mxc:// to HTTPS)
- * 2. :shortcode: text in plain messages (replace with <img> tags)
+ * 1. <img data-mx-emoticon> elements (ensure proper display)
+ * 2. Images with mxc:// or /_matrix/media URLs that look like emotes
+ * 3. :shortcode: text in plain messages (replace with <img> tags)
+ * 4. Broken/missing images that have emote-like alt text (:shortcode:)
  */
 
 import { packManager } from "./PackManager";
-import { resolveEmoteUrl, mxcToThumbnail } from "./mxc";
+import { resolveEmoteUrl, mxcToThumbnail, getHomeserverUrl } from "./mxc";
 
 let observer: MutationObserver | null = null;
-let currentContainer: Element | null = null;
 
 export function initEmoteRenderer(): void {
-    // Process existing messages
-    processAllMessages();
+    // Process existing messages after a short delay (DOM needs to be ready)
+    setTimeout(() => processAllMessages(), 1000);
 
     // Watch for DOM changes (new messages, room switches)
     startObserving();
 
-    // Re-attach observer when room changes
+    // Re-process on room changes
     window.addEventListener("hashchange", () => {
         setTimeout(() => {
-            stopObserving();
+            restartObserving();
             processAllMessages();
-            startObserving();
-        }, 500);
+        }, 800);
     });
 
-    // Also refresh when packs change
+    // Periodic re-scan to catch lazy-loaded / virtualized messages
+    setInterval(() => processAllMessages(), 5000);
+
+    // Refresh when packs change
     packManager.onChange(() => processAllMessages());
 }
 
-function getMessageContainer(): Element | null {
-    return (
-        document.querySelector("[data-testid='message-list']") ??
-        document.querySelector(".mx_RoomView_MessageList") ??
-        document.querySelector(".mx_TimelinePanel")
-    );
+function findMessageContainers(): Element[] {
+    const candidates = [
+        "[data-testid='message-list']",
+        ".mx_RoomView_MessageList",
+        ".mx_TimelinePanel",
+        ".mx_RoomView_body",
+        ".mx_MainSplit",
+    ];
+    for (const sel of candidates) {
+        const el = document.querySelector(sel);
+        if (el) return [el];
+    }
+    return [];
 }
 
 function startObserving(): void {
-    const container = getMessageContainer();
-    if (!container) {
-        // Retry — the message list may not be rendered yet
-        setTimeout(startObserving, 1000);
+    const containers = findMessageContainers();
+    if (containers.length === 0) {
+        setTimeout(startObserving, 2000);
         return;
     }
-    currentContainer = container;
 
     observer = new MutationObserver((mutations) => {
         for (const mutation of mutations) {
@@ -55,55 +63,92 @@ function startObserving(): void {
                     processElement(node);
                 }
             }
+            // Also handle attribute changes (e.g., src updates on images)
+            if (mutation.type === "attributes" && mutation.target instanceof HTMLImageElement) {
+                processImage(mutation.target);
+            }
         }
     });
 
-    observer.observe(container, {
-        childList: true,
-        subtree: true,
-    });
+    for (const container of containers) {
+        observer.observe(container, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["src"],
+        });
+    }
 }
 
-function stopObserving(): void {
+function restartObserving(): void {
     observer?.disconnect();
     observer = null;
-    currentContainer = null;
+    startObserving();
 }
 
 function processAllMessages(): void {
-    const container = getMessageContainer();
-    if (!container) return;
-    processElement(container);
+    // Process the entire document body for emote images
+    processElement(document.body);
 }
 
 function processElement(root: HTMLElement): void {
-    // 1. Fix <img data-mx-emoticon> elements — resolve mxc:// URLs
+    // 1. Process images with data-mx-emoticon attribute
     const emoteImgs = root.querySelectorAll("img[data-mx-emoticon]");
     for (const img of emoteImgs) {
+        processImage(img as HTMLImageElement);
+    }
+
+    // 2. Process images that look like emotes based on their alt text (:shortcode:)
+    const allImgs = root.querySelectorAll("img");
+    for (const img of allImgs) {
         const imgEl = img as HTMLImageElement;
         if (imgEl.dataset.emoteProcessed) continue;
-        imgEl.dataset.emoteProcessed = "1";
 
-        const src = imgEl.getAttribute("src") ?? "";
-        if (src.startsWith("mxc://")) {
-            imgEl.src = resolveEmoteUrl(src);
+        const alt = imgEl.getAttribute("alt") ?? "";
+        const title = imgEl.getAttribute("title") ?? "";
+
+        // Check if alt/title looks like :shortcode:
+        const shortcodeMatch = (alt || title).match(/^:([a-zA-Z0-9_-]+):$/);
+        if (shortcodeMatch) {
+            processImage(imgEl);
         }
 
-        // Ensure proper styling
-        imgEl.style.height = "32px";
-        imgEl.style.verticalAlign = "middle";
-        imgEl.style.objectFit = "contain";
-
-        // Add tooltip
-        const alt = imgEl.getAttribute("alt") ?? imgEl.getAttribute("title") ?? "";
-        if (alt && !imgEl.title) {
-            imgEl.title = alt;
+        // Check if src contains mxc:// or is a matrix media URL with small dimensions
+        const src = imgEl.getAttribute("src") ?? "";
+        if (src.startsWith("mxc://") || isMatrixMediaUrl(src)) {
+            const height = imgEl.naturalHeight || imgEl.height;
+            // Emotes are typically small (< 256px). Don't process large images.
+            if (height === 0 || height <= 256) {
+                processImage(imgEl);
+            }
         }
     }
 
-    // 2. Replace :shortcode: in text with emote images
+    // 3. Process broken images (error state) that have emote-like alt text
+    const brokenImgs = root.querySelectorAll("img");
+    for (const img of brokenImgs) {
+        const imgEl = img as HTMLImageElement;
+        if (imgEl.dataset.emoteProcessed) continue;
+
+        // Check if the image failed to load
+        if (!imgEl.complete || imgEl.naturalHeight === 0) {
+            const alt = imgEl.getAttribute("alt") ?? "";
+            const shortcodeMatch = alt.match(/^:([a-zA-Z0-9_-]+):$/);
+            if (shortcodeMatch) {
+                const shortcode = shortcodeMatch[1];
+                const emote = packManager.getEmote(shortcode);
+                if (emote) {
+                    imgEl.src = emote.httpUrl;
+                    applyEmoteStyle(imgEl);
+                    imgEl.dataset.emoteProcessed = "1";
+                }
+            }
+        }
+    }
+
+    // 4. Replace :shortcode: in text with emote images
     const messageBodyElements = root.querySelectorAll(
-        ".mx_EventTile_body, .mx_EventTile_content .mx_MTextBody"
+        ".mx_EventTile_body, .mx_EventTile_content .mx_MTextBody, .mx_MTextBody"
     );
     for (const body of messageBodyElements) {
         if ((body as HTMLElement).dataset.emotesProcessed) continue;
@@ -111,21 +156,81 @@ function processElement(root: HTMLElement): void {
     }
 }
 
-function processTextShortcodes(element: HTMLElement): void {
-    // Walk through text nodes looking for :shortcode: patterns
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, null);
-    const nodesToReplace: Array<{ node: Text; matches: ShortcodeMatch[] }> = [];
+function processImage(imgEl: HTMLImageElement): void {
+    if (imgEl.dataset.emoteProcessed) return;
+    imgEl.dataset.emoteProcessed = "1";
 
-    let node: Text | null;
-    while ((node = walker.nextText() as Text | null)) {
-        const text = node.textContent ?? "";
-        const matches = findShortcodes(text);
-        if (matches.length > 0) {
-            nodesToReplace.push({ node, matches });
+    const src = imgEl.getAttribute("src") ?? "";
+    const alt = imgEl.getAttribute("alt") ?? "";
+    const title = imgEl.getAttribute("title") ?? "";
+
+    // Try to resolve the image URL
+    if (src.startsWith("mxc://")) {
+        imgEl.src = resolveEmoteUrl(src);
+    }
+
+    // If the image has a shortcode alt, try to look up the emote for a better URL
+    const shortcodeMatch = (alt || title).match(/^:([a-zA-Z0-9_-]+):$/);
+    if (shortcodeMatch) {
+        const shortcode = shortcodeMatch[1];
+        const emote = packManager.getEmote(shortcode);
+        if (emote) {
+            // If current src is broken or mxc://, use our resolved URL
+            if (!src || src.startsWith("mxc://") || imgEl.naturalHeight === 0) {
+                imgEl.src = emote.httpUrl;
+            }
         }
     }
 
-    // Replace text nodes with mixed text + img content
+    applyEmoteStyle(imgEl);
+
+    // Add error handler to retry with pack manager lookup
+    imgEl.addEventListener("error", function onError() {
+        imgEl.removeEventListener("error", onError);
+        const emoteAlt = (imgEl.getAttribute("alt") ?? "").match(/^:([a-zA-Z0-9_-]+):$/);
+        if (emoteAlt) {
+            const emote = packManager.getEmote(emoteAlt[1]);
+            if (emote && imgEl.src !== emote.httpUrl) {
+                imgEl.src = emote.httpUrl;
+            }
+        }
+    });
+
+    // Tooltip
+    if ((alt || title) && !imgEl.title) {
+        imgEl.title = alt || title;
+    }
+}
+
+function applyEmoteStyle(img: HTMLImageElement): void {
+    img.style.height = "32px";
+    img.style.verticalAlign = "middle";
+    img.style.objectFit = "contain";
+    img.style.margin = "0 2px";
+    img.style.display = "inline";
+}
+
+function isMatrixMediaUrl(url: string): boolean {
+    return (
+        url.includes("/_matrix/media/") ||
+        url.includes("/_matrix/client/v1/media/")
+    );
+}
+
+function processTextShortcodes(element: HTMLElement): void {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, null);
+    const nodesToReplace: Array<{ node: Text; matches: ShortcodeMatch[] }> = [];
+
+    let textNode: Node | null;
+    while ((textNode = walker.nextNode())) {
+        if (textNode.nodeType !== Node.TEXT_NODE) continue;
+        const text = textNode.textContent ?? "";
+        const matches = findShortcodes(text);
+        if (matches.length > 0) {
+            nodesToReplace.push({ node: textNode as Text, matches });
+        }
+    }
+
     for (const { node, matches } of nodesToReplace) {
         replaceShortcodesInNode(node, matches);
     }
@@ -169,40 +274,25 @@ function replaceShortcodesInNode(textNode: Text, matches: ShortcodeMatch[]): voi
     let lastIndex = 0;
 
     for (const match of matches) {
-        // Add text before the match
         if (match.start > lastIndex) {
             frag.appendChild(document.createTextNode(text.slice(lastIndex, match.start)));
         }
 
-        // Create emote image
         const img = document.createElement("img");
         img.src = match.httpUrl;
         img.alt = `:${match.shortcode}:`;
         img.title = `:${match.shortcode}:`;
         img.dataset.mxEmoticon = "";
         img.dataset.emoteProcessed = "1";
-        img.style.height = "32px";
-        img.style.verticalAlign = "middle";
-        img.style.objectFit = "contain";
-        img.style.margin = "0 2px";
+        applyEmoteStyle(img);
         frag.appendChild(img);
 
         lastIndex = match.end;
     }
 
-    // Add remaining text
     if (lastIndex < text.length) {
         frag.appendChild(document.createTextNode(text.slice(lastIndex)));
     }
 
     textNode.parentNode?.replaceChild(frag, textNode);
 }
-
-// TreeWalker.nextText helper
-declare global {
-    interface TreeWalker {
-        nextText(): Node | null;
-    }
-}
-// The built-in nextNode works for text nodes when SHOW_TEXT filter is set
-TreeWalker.prototype.nextText = TreeWalker.prototype.nextNode;
