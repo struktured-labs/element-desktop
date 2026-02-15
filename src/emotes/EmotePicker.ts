@@ -251,16 +251,58 @@ function createEmoteGrid(emotes: ResolvedEmote[]): HTMLDivElement {
 function insertEmoteIntoComposer(emote: ResolvedEmote): void {
     const composer =
         document.querySelector<HTMLElement>('[role="textbox"][contenteditable="true"]') ??
-        document.querySelector<HTMLElement>(".mx_BasicMessageComposer_input");
+        document.querySelector<HTMLElement>(".mx_BasicMessageComposer_input") ??
+        document.querySelector<HTMLElement>(".mx_EditMessageComposer [contenteditable]");
 
-    if (!composer) return;
+    if (!composer) {
+        console.warn("[Emotes] No composer found to insert emote");
+        return;
+    }
 
     composer.focus();
 
-    // Insert emote HTML at the current cursor position
-    const html = `<img data-mx-emoticon src="${escapeAttr(emote.mxcUrl)}" alt=":${escapeAttr(emote.shortcode)}:" title=":${escapeAttr(emote.shortcode)}:" height="32" style="height:32px;vertical-align:middle;object-fit:contain;margin:0 2px" />&nbsp;`;
+    // Strategy 1: Try execCommand (works for basic contenteditable)
+    const html = `<img data-mx-emoticon src="${escapeAttr(emote.mxcUrl)}" alt=":${escapeAttr(emote.shortcode)}:" title=":${escapeAttr(emote.shortcode)}:" height="32" style="height:32px;vertical-align:middle;object-fit:contain;margin:0 2px" />`;
 
-    document.execCommand("insertHTML", false, html);
+    const inserted = document.execCommand("insertHTML", false, html);
+
+    if (!inserted) {
+        // Strategy 2: Simulate paste via ClipboardEvent
+        try {
+            const clipboardData = new DataTransfer();
+            clipboardData.setData("text/html", html);
+            clipboardData.setData("text/plain", `:${emote.shortcode}:`);
+            const pasteEvent = new ClipboardEvent("paste", {
+                bubbles: true,
+                cancelable: true,
+                clipboardData: clipboardData,
+            });
+            composer.dispatchEvent(pasteEvent);
+        } catch {
+            // Strategy 3: Fall back to inserting plain text shortcode
+            insertPlainText(composer, `:${emote.shortcode}: `);
+        }
+    }
+}
+
+function insertPlainText(composer: HTMLElement, text: string): void {
+    // Use InputEvent to simulate typing, which the WYSIWYG editor understands
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(text);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+    } else {
+        // Last resort: just append to the composer
+        composer.textContent = (composer.textContent ?? "") + text;
+    }
+    // Dispatch input event so the editor picks up the change
+    composer.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
 }
 
 function escapeHtml(s: string): string {

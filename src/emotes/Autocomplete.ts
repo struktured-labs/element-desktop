@@ -224,7 +224,7 @@ function insertEmote(emote: ResolvedEmote): void {
         return;
     }
 
-    // Select the :query text
+    // Select the :query text to replace it
     const range = document.createRange();
     try {
         range.setStart(colonStartNode, colonStartOffset);
@@ -237,10 +237,24 @@ function insertEmote(emote: ResolvedEmote): void {
     sel.removeAllRanges();
     sel.addRange(range);
 
-    // Insert the emote HTML
-    const html = `<img data-mx-emoticon src="${escapeAttr(emote.mxcUrl)}" alt=":${escapeAttr(emote.shortcode)}:" title=":${escapeAttr(emote.shortcode)}:" height="32" style="height:32px;vertical-align:middle;object-fit:contain;margin:0 2px" />&nbsp;`;
+    // Strategy 1: Try execCommand (works for basic contenteditable)
+    const html = `<img data-mx-emoticon src="${escapeAttr(emote.mxcUrl)}" alt=":${escapeAttr(emote.shortcode)}:" title=":${escapeAttr(emote.shortcode)}:" height="32" style="height:32px;vertical-align:middle;object-fit:contain;margin:0 2px" />`;
+    const inserted = document.execCommand("insertHTML", false, html);
 
-    document.execCommand("insertHTML", false, html);
+    if (!inserted) {
+        // Strategy 2: Replace selection with plain text shortcode
+        // Delete the selected range and insert the shortcode text
+        range.deleteContents();
+        const replacement = `:${emote.shortcode}: `;
+        const textNode = document.createTextNode(replacement);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        // Notify the editor of the change
+        composerEl.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: replacement }));
+    }
 
     hidePopup();
 }

@@ -146,13 +146,76 @@ function processElement(root: HTMLElement): void {
         }
     }
 
-    // 4. Replace :shortcode: in text with emote images
+    // 4. Replace :shortcode: in text with emote images (messages)
     const messageBodyElements = root.querySelectorAll(
         ".mx_EventTile_body, .mx_EventTile_content .mx_MTextBody, .mx_MTextBody"
     );
     for (const body of messageBodyElements) {
         if ((body as HTMLElement).dataset.emotesProcessed) continue;
         processTextShortcodes(body as HTMLElement);
+    }
+
+    // 5. Handle custom emote reactions
+    // Reactions in Element Web show as buttons with the reaction text.
+    // Custom emote reactions appear as mxc:// URLs or :shortcode: text.
+    const reactionButtons = root.querySelectorAll(
+        ".mx_ReactionsRowButton, .mx_ReactionDimension, [class*='Reaction']"
+    );
+    for (const btn of reactionButtons) {
+        const btnEl = btn as HTMLElement;
+        if (btnEl.dataset.emoteProcessed) continue;
+
+        const text = btnEl.textContent?.trim() ?? "";
+
+        // Check if reaction text is an mxc:// URL
+        const mxcMatch = text.match(/^mxc:\/\/[^/]+\/.+$/);
+        if (mxcMatch) {
+            btnEl.dataset.emoteProcessed = "1";
+            const img = document.createElement("img");
+            img.src = resolveEmoteUrl(text);
+            img.style.height = "16px";
+            img.style.verticalAlign = "middle";
+            img.style.objectFit = "contain";
+            // Find the text node with the mxc:// URL and replace it
+            replaceTextWithImage(btnEl, text, img);
+            continue;
+        }
+
+        // Check if reaction text looks like :shortcode:
+        const scMatch = text.match(/:([a-zA-Z0-9_-]{2,}):/);
+        if (scMatch) {
+            const emote = packManager.getEmote(scMatch[1]);
+            if (emote) {
+                btnEl.dataset.emoteProcessed = "1";
+                const img = document.createElement("img");
+                img.src = emote.httpUrl;
+                img.alt = `:${emote.shortcode}:`;
+                img.title = `:${emote.shortcode}:`;
+                img.style.height = "16px";
+                img.style.verticalAlign = "middle";
+                img.style.objectFit = "contain";
+                replaceTextWithImage(btnEl, scMatch[0], img);
+            }
+        }
+    }
+}
+
+function replaceTextWithImage(container: HTMLElement, textToFind: string, img: HTMLImageElement): void {
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, null);
+    let textNode: Node | null;
+    while ((textNode = walker.nextNode())) {
+        const content = textNode.textContent ?? "";
+        const idx = content.indexOf(textToFind);
+        if (idx !== -1) {
+            const before = content.slice(0, idx);
+            const after = content.slice(idx + textToFind.length);
+            const frag = document.createDocumentFragment();
+            if (before) frag.appendChild(document.createTextNode(before));
+            frag.appendChild(img);
+            if (after) frag.appendChild(document.createTextNode(after));
+            textNode.parentNode?.replaceChild(frag, textNode);
+            return;
+        }
     }
 }
 
