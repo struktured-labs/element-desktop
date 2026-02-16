@@ -5,12 +5,18 @@
  * 2. Images with mxc:// or /_matrix/media URLs that look like emotes
  * 3. :shortcode: text in plain messages (replace with <img> tags)
  * 4. Broken/missing images that have emote-like alt text (:shortcode:)
+ * 5. Custom emote reactions on messages
  */
 
 import { packManager } from "./PackManager";
 import { resolveEmoteUrl, mxcToThumbnail, getHomeserverUrl } from "./mxc";
 
 let observer: MutationObserver | null = null;
+let hashChangeHandler: (() => void) | null = null;
+let unsubscribePacks: (() => void) | null = null;
+
+const SHORTCODE_REGEX = /^:([a-zA-Z0-9_-]+):$/;
+const SHORTCODE_GLOBAL_REGEX = /:([a-zA-Z0-9_-]{2,}):/g;
 
 export function initEmoteRenderer(): void {
     // Process existing messages after a short delay (DOM needs to be ready)
@@ -20,18 +26,29 @@ export function initEmoteRenderer(): void {
     startObserving();
 
     // Re-process on room changes
-    window.addEventListener("hashchange", () => {
+    hashChangeHandler = () => {
         setTimeout(() => {
             restartObserving();
             processAllMessages();
         }, 800);
-    });
-
-    // Periodic re-scan to catch lazy-loaded / virtualized messages
-    setInterval(() => processAllMessages(), 5000);
+    };
+    window.addEventListener("hashchange", hashChangeHandler);
 
     // Refresh when packs change
-    packManager.onChange(() => processAllMessages());
+    unsubscribePacks = packManager.onChange(() => processAllMessages());
+}
+
+export function teardownEmoteRenderer(): void {
+    observer?.disconnect();
+    observer = null;
+    if (hashChangeHandler) {
+        window.removeEventListener("hashchange", hashChangeHandler);
+        hashChangeHandler = null;
+    }
+    if (unsubscribePacks) {
+        unsubscribePacks();
+        unsubscribePacks = null;
+    }
 }
 
 function findMessageContainers(): Element[] {
@@ -87,7 +104,6 @@ function restartObserving(): void {
 }
 
 function processAllMessages(): void {
-    // Process the entire document body for emote images
     processElement(document.body);
 }
 
@@ -108,9 +124,9 @@ function processElement(root: HTMLElement): void {
         const title = imgEl.getAttribute("title") ?? "";
 
         // Check if alt/title looks like :shortcode:
-        const shortcodeMatch = (alt || title).match(/^:([a-zA-Z0-9_-]+):$/);
-        if (shortcodeMatch) {
+        if (SHORTCODE_REGEX.test(alt || title)) {
             processImage(imgEl);
+            continue;
         }
 
         // Check if src contains mxc:// or is a matrix media URL with small dimensions
@@ -124,16 +140,14 @@ function processElement(root: HTMLElement): void {
         }
     }
 
-    // 3. Process broken images (error state) that have emote-like alt text
-    const brokenImgs = root.querySelectorAll("img");
-    for (const img of brokenImgs) {
+    // 3. Process broken images that have emote-like alt text
+    for (const img of allImgs) {
         const imgEl = img as HTMLImageElement;
         if (imgEl.dataset.emoteProcessed) continue;
 
-        // Check if the image failed to load
         if (!imgEl.complete || imgEl.naturalHeight === 0) {
             const alt = imgEl.getAttribute("alt") ?? "";
-            const shortcodeMatch = alt.match(/^:([a-zA-Z0-9_-]+):$/);
+            const shortcodeMatch = alt.match(SHORTCODE_REGEX);
             if (shortcodeMatch) {
                 const shortcode = shortcodeMatch[1];
                 const emote = packManager.getEmote(shortcode);
@@ -156,8 +170,6 @@ function processElement(root: HTMLElement): void {
     }
 
     // 5. Handle custom emote reactions
-    // Reactions in Element Web show as buttons with the reaction text.
-    // Custom emote reactions appear as mxc:// URLs or :shortcode: text.
     const reactionButtons = root.querySelectorAll(
         ".mx_ReactionsRowButton, .mx_ReactionDimension, [class*='Reaction']"
     );
@@ -168,15 +180,9 @@ function processElement(root: HTMLElement): void {
         const text = btnEl.textContent?.trim() ?? "";
 
         // Check if reaction text is an mxc:// URL
-        const mxcMatch = text.match(/^mxc:\/\/[^/]+\/.+$/);
-        if (mxcMatch) {
+        if (/^mxc:\/\/[^/]+\/.+$/.test(text)) {
             btnEl.dataset.emoteProcessed = "1";
-            const img = document.createElement("img");
-            img.src = resolveEmoteUrl(text);
-            img.style.height = "16px";
-            img.style.verticalAlign = "middle";
-            img.style.objectFit = "contain";
-            // Find the text node with the mxc:// URL and replace it
+            const img = createEmoteImg(resolveEmoteUrl(text), text, 16);
             replaceTextWithImage(btnEl, text, img);
             continue;
         }
@@ -187,17 +193,23 @@ function processElement(root: HTMLElement): void {
             const emote = packManager.getEmote(scMatch[1]);
             if (emote) {
                 btnEl.dataset.emoteProcessed = "1";
-                const img = document.createElement("img");
-                img.src = emote.httpUrl;
-                img.alt = `:${emote.shortcode}:`;
-                img.title = `:${emote.shortcode}:`;
-                img.style.height = "16px";
-                img.style.verticalAlign = "middle";
-                img.style.objectFit = "contain";
+                const img = createEmoteImg(emote.httpUrl, `:${emote.shortcode}:`, 16);
                 replaceTextWithImage(btnEl, scMatch[0], img);
             }
         }
     }
+}
+
+/** Create an emote <img> element using DOM API (no innerHTML) */
+function createEmoteImg(src: string, alt: string, height: number): HTMLImageElement {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = alt;
+    img.title = alt;
+    img.style.height = `${height}px`;
+    img.style.verticalAlign = "middle";
+    img.style.objectFit = "contain";
+    return img;
 }
 
 function replaceTextWithImage(container: HTMLElement, textToFind: string, img: HTMLImageElement): void {
@@ -233,12 +245,11 @@ function processImage(imgEl: HTMLImageElement): void {
     }
 
     // If the image has a shortcode alt, try to look up the emote for a better URL
-    const shortcodeMatch = (alt || title).match(/^:([a-zA-Z0-9_-]+):$/);
+    const shortcodeMatch = (alt || title).match(SHORTCODE_REGEX);
     if (shortcodeMatch) {
         const shortcode = shortcodeMatch[1];
         const emote = packManager.getEmote(shortcode);
         if (emote) {
-            // If current src is broken or mxc://, use our resolved URL
             if (!src || src.startsWith("mxc://") || imgEl.naturalHeight === 0) {
                 imgEl.src = emote.httpUrl;
             }
@@ -248,16 +259,17 @@ function processImage(imgEl: HTMLImageElement): void {
     applyEmoteStyle(imgEl);
 
     // Add error handler to retry with pack manager lookup
-    imgEl.addEventListener("error", function onError() {
+    const onError = (): void => {
         imgEl.removeEventListener("error", onError);
-        const emoteAlt = (imgEl.getAttribute("alt") ?? "").match(/^:([a-zA-Z0-9_-]+):$/);
+        const emoteAlt = (imgEl.getAttribute("alt") ?? "").match(SHORTCODE_REGEX);
         if (emoteAlt) {
             const emote = packManager.getEmote(emoteAlt[1]);
             if (emote && imgEl.src !== emote.httpUrl) {
                 imgEl.src = emote.httpUrl;
             }
         }
-    });
+    };
+    imgEl.addEventListener("error", onError);
 
     // Tooltip
     if ((alt || title) && !imgEl.title) {
@@ -312,10 +324,11 @@ interface ShortcodeMatch {
 
 function findShortcodes(text: string): ShortcodeMatch[] {
     const matches: ShortcodeMatch[] = [];
-    const regex = /:([a-zA-Z0-9_-]{2,}):/g;
+    // Reset lastIndex since this is a global regex
+    SHORTCODE_GLOBAL_REGEX.lastIndex = 0;
     let match;
 
-    while ((match = regex.exec(text)) !== null) {
+    while ((match = SHORTCODE_GLOBAL_REGEX.exec(text)) !== null) {
         const shortcode = match[1];
         const emote = packManager.getEmote(shortcode);
         if (emote) {

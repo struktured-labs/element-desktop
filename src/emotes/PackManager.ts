@@ -10,11 +10,12 @@ import {
     type PackContent,
     type EmoteRoomsContent,
     type ResolvedEmote,
-    type PackSource,
     type ImageUsage,
     ROOM_EMOTES_EVENT,
     USER_EMOTES_EVENT,
     EMOTE_ROOMS_EVENT,
+    isPackContent,
+    isEmoteRoomsContent,
 } from "./types";
 import { mxcToThumbnail, setHomeserverUrl } from "./mxc";
 
@@ -32,6 +33,9 @@ export class PackManager {
     private emoteIndex: Map<string, ResolvedEmote> = new Map();
     private listeners: Array<() => void> = [];
     private initialized = false;
+    private reloadTimer: ReturnType<typeof setTimeout> | null = null;
+    private boundOnAccountData: ((ev: unknown) => void) | null = null;
+    private boundOnRoomState: ((ev: unknown) => void) | null = null;
 
     /** Wait for the Matrix client to become available (it loads async after page load) */
     async waitForClient(): Promise<MatrixClientLike> {
@@ -59,23 +63,45 @@ export class PackManager {
         await this.reload();
 
         // Re-load when account data changes (user packs or subscriptions)
-        client.on("accountData", (ev: unknown) => {
+        this.boundOnAccountData = (ev: unknown) => {
             const event = ev as { getType(): string };
             if (
                 event.getType() === USER_EMOTES_EVENT ||
                 event.getType() === EMOTE_ROOMS_EVENT
             ) {
-                void this.reload();
+                this.scheduleReload();
             }
-        });
+        };
+        client.on("accountData", this.boundOnAccountData);
 
         // Re-load when room state changes (room emote packs modified)
-        client.on("RoomState.events", (ev: unknown) => {
+        this.boundOnRoomState = (ev: unknown) => {
             const event = ev as { getType(): string };
             if (event.getType() === ROOM_EMOTES_EVENT) {
-                void this.reload();
+                this.scheduleReload();
             }
-        });
+        };
+        client.on("RoomState.events", this.boundOnRoomState);
+    }
+
+    /** Clean up event listeners */
+    teardown(): void {
+        if (this.client) {
+            if (this.boundOnAccountData) {
+                this.client.off("accountData", this.boundOnAccountData);
+                this.boundOnAccountData = null;
+            }
+            if (this.boundOnRoomState) {
+                this.client.off("RoomState.events", this.boundOnRoomState);
+                this.boundOnRoomState = null;
+            }
+        }
+        if (this.reloadTimer) {
+            clearTimeout(this.reloadTimer);
+            this.reloadTimer = null;
+        }
+        this.listeners = [];
+        this.initialized = false;
     }
 
     /** Subscribe to pack changes */
@@ -88,6 +114,15 @@ export class PackManager {
 
     private notifyListeners(): void {
         for (const fn of this.listeners) fn();
+    }
+
+    /** Debounced reload - prevents rapid successive reloads */
+    private scheduleReload(): void {
+        if (this.reloadTimer) clearTimeout(this.reloadTimer);
+        this.reloadTimer = setTimeout(() => {
+            this.reloadTimer = null;
+            void this.reload();
+        }, 300);
     }
 
     /** Reload all packs from all sources */
@@ -126,7 +161,9 @@ export class PackManager {
         const event = this.client.getAccountData(USER_EMOTES_EVENT);
         if (!event) return null;
 
-        const content = event.getContent() as unknown as PackContent;
+        const raw = event.getContent();
+        if (!isPackContent(raw)) return null;
+        const content = raw as PackContent;
         if (!content.images || Object.keys(content.images).length === 0) return null;
 
         return {
@@ -150,7 +187,9 @@ export class PackManager {
         const eventList = Array.isArray(events) ? events : [events];
         for (const event of eventList) {
             if (!event) continue;
-            const content = event.getContent() as unknown as PackContent;
+            const raw = event.getContent();
+            if (!isPackContent(raw)) continue;
+            const content = raw as PackContent;
             if (!content.images || Object.keys(content.images).length === 0) continue;
 
             const stateKey = event.getStateKey();
@@ -171,7 +210,9 @@ export class PackManager {
         const event = this.client.getAccountData(EMOTE_ROOMS_EVENT);
         if (!event) return [];
 
-        const content = event.getContent() as unknown as EmoteRoomsContent;
+        const raw = event.getContent();
+        if (!isEmoteRoomsContent(raw)) return [];
+        const content = raw as EmoteRoomsContent;
         if (!content.rooms) return [];
 
         const packs: ImagePack[] = [];
@@ -193,7 +234,9 @@ export class PackManager {
         const event = room.currentState.getStateEvents(ROOM_EMOTES_EVENT, stateKey);
         if (!event || Array.isArray(event)) return null;
 
-        const content = event.getContent() as unknown as PackContent;
+        const raw = event.getContent();
+        if (!isPackContent(raw)) return null;
+        const content = raw as PackContent;
         if (!content.images || Object.keys(content.images).length === 0) return null;
 
         return {
@@ -205,7 +248,7 @@ export class PackManager {
         };
     }
 
-    /** Rebuild the flat shortcode → emote lookup index */
+    /** Rebuild the flat shortcode -> emote lookup index */
     private rebuildIndex(): void {
         this.emoteIndex.clear();
 
@@ -254,7 +297,6 @@ export class PackManager {
     /** Search emotes by shortcode prefix/fuzzy match */
     searchEmotes(query: string, limit = 8): ResolvedEmote[] {
         const q = query.toLowerCase();
-        const results: ResolvedEmote[] = [];
         const prefixMatches: ResolvedEmote[] = [];
         const containsMatches: ResolvedEmote[] = [];
 
@@ -269,7 +311,7 @@ export class PackManager {
         }
 
         // Prefix matches first, then contains matches
-        results.push(...prefixMatches.slice(0, limit));
+        const results = [...prefixMatches.slice(0, limit)];
         if (results.length < limit) {
             results.push(...containsMatches.slice(0, limit - results.length));
         }
@@ -281,50 +323,35 @@ export class PackManager {
     getCurrentRoomId(): string | null {
         // Strategy 1: URL hash (standard Element Web format)
         const hash = window.location.hash;
-        // Match both encoded and unencoded room IDs: #/room/!abc:server or #/room/!abc%3Aserver
         const hashMatch = hash.match(/#\/room\/(![^/?]+)/);
         if (hashMatch) {
             const id = decodeURIComponent(hashMatch[1]);
             if (id.startsWith("!")) return id;
         }
-        // Also try matching %21 (encoded !)
         const encodedMatch = hash.match(/#\/room\/(%21[^/?]+)/);
         if (encodedMatch) {
             const id = decodeURIComponent(encodedMatch[1]);
             if (id.startsWith("!")) return id;
         }
 
-        // Strategy 2: Ask the Matrix client for the "visible" room
-        if (this.client) {
-            try {
-                // Element Web exposes the room view store
-                const roomViewStore = (window as Record<string, unknown>).RoomViewStore as
-                    { getRoomId?: () => string } | undefined;
-                if (roomViewStore?.getRoomId) {
-                    const id = roomViewStore.getRoomId();
-                    if (id) return id;
-                }
-            } catch { /* ignore */ }
+        // Strategy 2: Element Web global stores
+        try {
+            const roomViewStore = (window as Record<string, unknown>).RoomViewStore as
+                { getRoomId?: () => string } | undefined;
+            if (roomViewStore?.getRoomId) {
+                const id = roomViewStore.getRoomId();
+                if (id) return id;
+            }
+        } catch { /* ignore */ }
 
-            try {
-                // Try dis.dispatch / SDK store
-                const sdkStore = (window as Record<string, unknown>).mxRoomViewStore as
-                    { getRoomId?: () => string } | undefined;
-                if (sdkStore?.getRoomId) {
-                    const id = sdkStore.getRoomId();
-                    if (id) return id;
-                }
-            } catch { /* ignore */ }
-        }
-
-        // Strategy 3: Look at the DOM for room ID in data attributes
+        // Strategy 3: DOM data attributes
         const roomHeader = document.querySelector("[data-room-id]");
         if (roomHeader) {
             const id = roomHeader.getAttribute("data-room-id");
             if (id) return id;
         }
 
-        // Strategy 4: Extract from any visible permalink/room link in the room header
+        // Strategy 4: Room links in the header
         const roomLink = document.querySelector<HTMLAnchorElement>(
             ".mx_RoomHeader a[href*='#/room/'], .mx_RoomView a[href*='#/room/']"
         );
@@ -334,44 +361,64 @@ export class PackManager {
             if (linkMatch) return decodeURIComponent(linkMatch[1]);
         }
 
-        // Strategy 5: Find it via React internals on the room view element
+        // Strategy 5: React fiber on the room view element (last resort)
         const roomView = document.querySelector(".mx_RoomView");
         if (roomView) {
-            for (const key of Object.keys(roomView)) {
-                if (key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$")) {
-                    try {
-                        const roomId = this.extractRoomIdFromFiber(
-                            (roomView as Record<string, unknown>)[key] as Record<string, unknown>,
-                            0,
-                        );
-                        if (roomId) return roomId;
-                    } catch { /* ignore */ }
-                }
-            }
+            const roomId = this.extractFromReactFiber(roomView, ["roomId", "room_id"]);
+            if (roomId) return roomId;
         }
 
         console.warn("[Emotes] getCurrentRoomId: all strategies failed. Hash:", hash);
         return null;
     }
 
-    private extractRoomIdFromFiber(fiber: Record<string, unknown>, depth: number): string | null {
-        if (depth > 15 || !fiber || typeof fiber !== "object") return null;
-
-        const props = fiber.memoizedProps as Record<string, unknown> | undefined;
-        if (props) {
-            // Check common prop names for room ID
-            for (const propName of ["roomId", "room_id"]) {
-                const val = props[propName];
-                if (typeof val === "string" && val.startsWith("!")) return val;
+    /**
+     * Extract a string property from React fiber internals.
+     * This is a last-resort strategy — React internals change across versions.
+     */
+    private extractFromReactFiber(element: Element, propNames: string[]): string | null {
+        try {
+            for (const key of Object.keys(element)) {
+                if (!key.startsWith("__reactFiber$") && !key.startsWith("__reactInternalInstance$")) {
+                    continue;
+                }
+                const fiber = (element as Record<string, unknown>)[key];
+                const result = this.walkFiber(fiber as Record<string, unknown>, propNames, 0);
+                if (result) return result;
             }
-            // Check room object
-            const room = props.room as Record<string, unknown> | undefined;
-            if (room && typeof room.roomId === "string") return room.roomId;
+        } catch {
+            // React internals may change — fail silently
+        }
+        return null;
+    }
+
+    private walkFiber(fiber: Record<string, unknown> | null, propNames: string[], depth: number): string | null {
+        if (!fiber || typeof fiber !== "object" || depth > 12) return null;
+
+        try {
+            const props = fiber.memoizedProps as Record<string, unknown> | undefined;
+            if (props && typeof props === "object") {
+                for (const name of propNames) {
+                    const val = props[name];
+                    if (typeof val === "string" && val.startsWith("!")) return val;
+                }
+                // Check nested room object
+                const room = props.room as Record<string, unknown> | undefined;
+                if (room && typeof room === "object" && typeof room.roomId === "string") {
+                    return room.roomId;
+                }
+            }
+        } catch {
+            // Property access may throw — ignore
         }
 
         // Walk up the fiber tree
-        if (fiber.return) {
-            return this.extractRoomIdFromFiber(fiber.return as Record<string, unknown>, depth + 1);
+        try {
+            if (fiber.return) {
+                return this.walkFiber(fiber.return as Record<string, unknown>, propNames, depth + 1);
+            }
+        } catch {
+            // Ignore
         }
         return null;
     }
@@ -391,7 +438,8 @@ export class PackManager {
     async subscribeToRoom(roomId: string, stateKey = ""): Promise<void> {
         if (!this.client) return;
         const event = this.client.getAccountData(EMOTE_ROOMS_EVENT);
-        const current = (event?.getContent() ?? {}) as unknown as EmoteRoomsContent;
+        const raw = event?.getContent() ?? {};
+        const current = isEmoteRoomsContent(raw) ? raw as EmoteRoomsContent : { rooms: {} };
 
         const rooms = { ...current.rooms };
         if (!rooms[roomId]) rooms[roomId] = {};
@@ -404,7 +452,8 @@ export class PackManager {
     async unsubscribeFromRoom(roomId: string, stateKey = ""): Promise<void> {
         if (!this.client) return;
         const event = this.client.getAccountData(EMOTE_ROOMS_EVENT);
-        const current = (event?.getContent() ?? {}) as unknown as EmoteRoomsContent;
+        const raw = event?.getContent() ?? {};
+        const current = isEmoteRoomsContent(raw) ? raw as EmoteRoomsContent : { rooms: {} };
 
         const rooms = { ...current.rooms };
         if (rooms[roomId]) {

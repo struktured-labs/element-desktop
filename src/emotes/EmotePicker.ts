@@ -5,13 +5,41 @@
 
 import { packManager } from "./PackManager";
 import type { ResolvedEmote, ImagePack } from "./types";
-import { mxcToThumbnail, resolveEmoteUrl } from "./mxc";
+import { mxcToThumbnail } from "./mxc";
 
 let pickerEl: HTMLDivElement | null = null;
 let buttonEl: HTMLButtonElement | null = null;
+let bodyObserver: MutationObserver | null = null;
 let isOpen = false;
 let searchQuery = "";
 let onManageClick: (() => void) | null = null;
+let unsubscribePacks: (() => void) | null = null;
+
+// Named handlers for cleanup
+function onKeyboardShortcut(e: KeyboardEvent): void {
+    if (e.ctrlKey && e.shiftKey && e.key === "E") {
+        e.preventDefault();
+        togglePicker();
+    }
+}
+
+function onClickOutside(e: MouseEvent): void {
+    if (
+        isOpen &&
+        pickerEl &&
+        !pickerEl.contains(e.target as Node) &&
+        buttonEl &&
+        !buttonEl.contains(e.target as Node)
+    ) {
+        closePicker();
+    }
+}
+
+function onEscapeKey(e: KeyboardEvent): void {
+    if (e.key === "Escape" && isOpen) {
+        closePicker();
+    }
+}
 
 export function initEmotePicker(manageCallback?: () => void): void {
     onManageClick = manageCallback ?? null;
@@ -19,7 +47,7 @@ export function initEmotePicker(manageCallback?: () => void): void {
     injectButton();
 
     // Re-inject button when composer changes (room switches)
-    const bodyObserver = new MutationObserver(() => {
+    bodyObserver = new MutationObserver(() => {
         if (!document.body.contains(buttonEl)) {
             injectButton();
         }
@@ -27,60 +55,61 @@ export function initEmotePicker(manageCallback?: () => void): void {
     bodyObserver.observe(document.body, { childList: true, subtree: true });
 
     // Keyboard shortcut: Ctrl+Shift+E
-    document.addEventListener("keydown", (e) => {
-        if (e.ctrlKey && e.shiftKey && e.key === "E") {
-            e.preventDefault();
-            togglePicker();
-        }
-    });
+    document.addEventListener("keydown", onKeyboardShortcut);
 
     // Close on click outside
-    document.addEventListener("mousedown", (e) => {
-        if (
-            isOpen &&
-            pickerEl &&
-            !pickerEl.contains(e.target as Node) &&
-            buttonEl &&
-            !buttonEl.contains(e.target as Node)
-        ) {
-            closePicker();
-        }
-    });
+    document.addEventListener("mousedown", onClickOutside);
 
     // Close on Escape
-    document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && isOpen) {
-            closePicker();
-        }
-    });
+    document.addEventListener("keydown", onEscapeKey);
 
     // Refresh when packs change
-    packManager.onChange(() => {
+    unsubscribePacks = packManager.onChange(() => {
         if (isOpen) renderPickerBody();
     });
+}
+
+export function teardownEmotePicker(): void {
+    bodyObserver?.disconnect();
+    bodyObserver = null;
+    document.removeEventListener("keydown", onKeyboardShortcut);
+    document.removeEventListener("mousedown", onClickOutside);
+    document.removeEventListener("keydown", onEscapeKey);
+    if (unsubscribePacks) {
+        unsubscribePacks();
+        unsubscribePacks = null;
+    }
+    if (pickerEl) {
+        pickerEl.remove();
+        pickerEl = null;
+    }
+    if (buttonEl) {
+        buttonEl.remove();
+        buttonEl = null;
+    }
 }
 
 function createPicker(): void {
     pickerEl = document.createElement("div");
     pickerEl.className = "emote-picker";
 
-    pickerEl.innerHTML = `
-        <div class="emote-picker-header">
-            <input type="text" class="emote-picker-search" placeholder="Search custom emotes..." />
-            <button class="emote-picker-manage-btn" title="Manage emote packs">&#9881;</button>
-        </div>
-        <div class="emote-picker-body"></div>
-    `;
+    // Header with search + manage button (built with DOM API)
+    const header = document.createElement("div");
+    header.className = "emote-picker-header";
 
-    // Search handler
-    const searchInput = pickerEl.querySelector(".emote-picker-search") as HTMLInputElement;
+    const searchInput = document.createElement("input");
+    searchInput.type = "text";
+    searchInput.className = "emote-picker-search";
+    searchInput.placeholder = "Search custom emotes...";
     searchInput.addEventListener("input", () => {
         searchQuery = searchInput.value.trim().toLowerCase();
         renderPickerBody();
     });
 
-    // Manage button
-    const manageBtn = pickerEl.querySelector(".emote-picker-manage-btn") as HTMLButtonElement;
+    const manageBtn = document.createElement("button");
+    manageBtn.className = "emote-picker-manage-btn";
+    manageBtn.title = "Manage emote packs";
+    manageBtn.textContent = "\u2699"; // gear icon
     manageBtn.addEventListener("click", () => {
         if (onManageClick) {
             closePicker();
@@ -88,6 +117,14 @@ function createPicker(): void {
         }
     });
 
+    header.appendChild(searchInput);
+    header.appendChild(manageBtn);
+
+    const body = document.createElement("div");
+    body.className = "emote-picker-body";
+
+    pickerEl.appendChild(header);
+    pickerEl.appendChild(body);
     document.body.appendChild(pickerEl);
 }
 
@@ -104,14 +141,14 @@ function injectButton(): void {
     buttonEl = document.createElement("button");
     buttonEl.className = "emote-picker-btn";
     buttonEl.title = "Custom emotes (Ctrl+Shift+E)";
-    buttonEl.innerHTML = "&#x2728;"; // sparkles emoji as icon
+    buttonEl.textContent = "\u2728"; // sparkles emoji as icon
     buttonEl.setAttribute("aria-label", "Custom emotes");
     buttonEl.addEventListener("click", (e) => {
         e.stopPropagation();
         togglePicker();
     });
 
-    // Insert before the last button (usually the send button) or at the end
+    // Insert after the emoji button if possible
     const emojiBtn = actionsBar.querySelector('[aria-label*="moji"], [aria-label*="Emoji"]');
     if (emojiBtn) {
         emojiBtn.parentNode?.insertBefore(buttonEl, emojiBtn.nextSibling);
@@ -164,17 +201,15 @@ function renderPickerBody(): void {
     const body = pickerEl.querySelector(".emote-picker-body");
     if (!body) return;
 
-    body.innerHTML = "";
+    body.textContent = "";
 
     const packs = packManager.getPacks();
 
     if (packs.length === 0) {
-        body.innerHTML = `
-            <div class="emote-picker-empty">
-                No custom emote packs found.<br>
-                Use the &#9881; button to manage packs.
-            </div>
-        `;
+        const empty = document.createElement("div");
+        empty.className = "emote-picker-empty";
+        empty.textContent = "No custom emote packs found. Use the \u2699 button to manage packs.";
+        body.appendChild(empty);
         return;
     }
 
@@ -182,7 +217,10 @@ function renderPickerBody(): void {
         // Show search results flat
         const results = packManager.searchEmotes(searchQuery, 32);
         if (results.length === 0) {
-            body.innerHTML = `<div class="emote-picker-empty">No emotes matching "${escapeHtml(searchQuery)}"</div>`;
+            const empty = document.createElement("div");
+            empty.className = "emote-picker-empty";
+            empty.textContent = `No emotes matching "${searchQuery}"`;
+            body.appendChild(empty);
             return;
         }
         const grid = createEmoteGrid(results);
@@ -229,6 +267,7 @@ function getPackEmoticons(pack: ImagePack): ResolvedEmote[] {
     return emotes;
 }
 
+/** Build emote grid using DOM API (no innerHTML) */
 function createEmoteGrid(emotes: ResolvedEmote[]): HTMLDivElement {
     const grid = document.createElement("div");
     grid.className = "emote-picker-grid";
@@ -237,7 +276,13 @@ function createEmoteGrid(emotes: ResolvedEmote[]): HTMLDivElement {
         const btn = document.createElement("button");
         btn.className = "emote-picker-emote";
         btn.title = `:${emote.shortcode}:`;
-        btn.innerHTML = `<img src="${escapeAttr(emote.httpUrl)}" alt=":${escapeAttr(emote.shortcode)}:" loading="lazy" />`;
+
+        const img = document.createElement("img");
+        img.src = emote.httpUrl;
+        img.alt = `:${emote.shortcode}:`;
+        img.loading = "lazy";
+        btn.appendChild(img);
+
         btn.addEventListener("click", () => {
             insertEmoteIntoComposer(emote);
             closePicker();
@@ -261,32 +306,39 @@ function insertEmoteIntoComposer(emote: ResolvedEmote): void {
 
     composer.focus();
 
-    // Strategy 1: Try execCommand (works for basic contenteditable)
-    const html = `<img data-mx-emoticon src="${escapeAttr(emote.mxcUrl)}" alt=":${escapeAttr(emote.shortcode)}:" title=":${escapeAttr(emote.shortcode)}:" height="32" style="height:32px;vertical-align:middle;object-fit:contain;margin:0 2px" />`;
+    // Build emote DOM node for insertion
+    const img = document.createElement("img");
+    img.dataset.mxEmoticon = "";
+    img.src = emote.mxcUrl;
+    img.alt = `:${emote.shortcode}:`;
+    img.title = `:${emote.shortcode}:`;
+    img.height = 32;
+    img.style.height = "32px";
+    img.style.verticalAlign = "middle";
+    img.style.objectFit = "contain";
+    img.style.margin = "0 2px";
 
-    const inserted = document.execCommand("insertHTML", false, html);
-
-    if (!inserted) {
-        // Strategy 2: Simulate paste via ClipboardEvent
-        try {
-            const clipboardData = new DataTransfer();
-            clipboardData.setData("text/html", html);
-            clipboardData.setData("text/plain", `:${emote.shortcode}:`);
-            const pasteEvent = new ClipboardEvent("paste", {
-                bubbles: true,
-                cancelable: true,
-                clipboardData: clipboardData,
-            });
-            composer.dispatchEvent(pasteEvent);
-        } catch {
-            // Strategy 3: Fall back to inserting plain text shortcode
-            insertPlainText(composer, `:${emote.shortcode}: `);
-        }
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const space = document.createTextNode(" ");
+        const frag = document.createDocumentFragment();
+        frag.appendChild(img);
+        frag.appendChild(space);
+        range.insertNode(frag);
+        range.setStartAfter(space);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        composer.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    } else {
+        // Fallback: insert plain text shortcode
+        insertPlainText(composer, `:${emote.shortcode}: `);
     }
 }
 
 function insertPlainText(composer: HTMLElement, text: string): void {
-    // Use InputEvent to simulate typing, which the WYSIWYG editor understands
     const sel = window.getSelection();
     if (sel && sel.rangeCount > 0) {
         const range = sel.getRangeAt(0);
@@ -298,24 +350,7 @@ function insertPlainText(composer: HTMLElement, text: string): void {
         sel.removeAllRanges();
         sel.addRange(range);
     } else {
-        // Last resort: just append to the composer
         composer.textContent = (composer.textContent ?? "") + text;
     }
-    // Dispatch input event so the editor picks up the change
     composer.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
-}
-
-function escapeHtml(s: string): string {
-    const div = document.createElement("div");
-    div.textContent = s;
-    return div.innerHTML;
-}
-
-function escapeAttr(s: string): string {
-    return s
-        .replace(/&/g, "&amp;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
 }

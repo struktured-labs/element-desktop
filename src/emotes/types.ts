@@ -86,6 +86,7 @@ export interface MatrixClientLike {
         stateKey?: string,
     ): Promise<void>;
     getHomeserverUrl(): string;
+    getAccessToken(): string | null;
     on(event: string, handler: (...args: unknown[]) => void): void;
     off(event: string, handler: (...args: unknown[]) => void): void;
     getUserId(): string | null;
@@ -103,4 +104,23 @@ export interface MatrixEventLike {
     getContent(): Record<string, unknown>;
     getStateKey(): string;
     getType(): string;
+}
+
+// --- Type Guards ---
+
+/** Validate that a value looks like a PackContent object */
+export function isPackContent(val: unknown): val is PackContent {
+    if (!val || typeof val !== "object") return false;
+    const obj = val as Record<string, unknown>;
+    if (obj.images !== undefined && typeof obj.images !== "object") return false;
+    if (obj.pack !== undefined && typeof obj.pack !== "object") return false;
+    return true;
+}
+
+/** Validate that a value looks like an EmoteRoomsContent object */
+export function isEmoteRoomsContent(val: unknown): val is EmoteRoomsContent {
+    if (!val || typeof val !== "object") return false;
+    const obj = val as Record<string, unknown>;
+    if (obj.rooms !== undefined && typeof obj.rooms !== "object") return false;
+    return true;
 }

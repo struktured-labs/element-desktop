@@ -8,9 +8,8 @@ import { mxcToThumbnail } from "./mxc";
 import {
     type ImagePack,
     type PackContent,
-    type PackImage,
+    isPackContent,
     USER_EMOTES_EVENT,
-    ROOM_EMOTES_EVENT,
 } from "./types";
 
 let modalOverlay: HTMLDivElement | null = null;
@@ -29,31 +28,52 @@ export function openPackManager(): void {
 
     const modal = document.createElement("div");
     modal.className = "emote-pack-modal";
-    modal.innerHTML = `
-        <div class="emote-pack-modal-header">
-            <h2>Emote Packs</h2>
-            <button class="emote-pack-modal-close">&times;</button>
-        </div>
-        <div class="emote-pack-modal-tabs">
-            <button class="emote-pack-modal-tab active" data-tab="my">My Packs</button>
-            <button class="emote-pack-modal-tab" data-tab="room">Room Packs</button>
-        </div>
-        <div class="emote-pack-modal-body"></div>
-    `;
 
-    modal.querySelector(".emote-pack-modal-close")?.addEventListener("click", closePackManager);
+    // Header (DOM API)
+    const header = document.createElement("div");
+    header.className = "emote-pack-modal-header";
+    const h2 = document.createElement("h2");
+    h2.textContent = "Emote Packs";
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "emote-pack-modal-close";
+    closeBtn.textContent = "\u00D7"; // &times;
+    closeBtn.addEventListener("click", closePackManager);
+    header.appendChild(h2);
+    header.appendChild(closeBtn);
 
-    // Tab switching
-    const tabs = modal.querySelectorAll(".emote-pack-modal-tab");
+    // Tabs (DOM API)
+    const tabBar = document.createElement("div");
+    tabBar.className = "emote-pack-modal-tabs";
+
+    const myTab = document.createElement("button");
+    myTab.className = "emote-pack-modal-tab active";
+    myTab.dataset.tab = "my";
+    myTab.textContent = "My Packs";
+
+    const roomTab = document.createElement("button");
+    roomTab.className = "emote-pack-modal-tab";
+    roomTab.dataset.tab = "room";
+    roomTab.textContent = "Room Packs";
+
+    const tabs = [myTab, roomTab];
     for (const tab of tabs) {
         tab.addEventListener("click", () => {
             for (const t of tabs) t.classList.remove("active");
             tab.classList.add("active");
-            activeTab = (tab as HTMLElement).dataset.tab as "my" | "room";
+            activeTab = tab.dataset.tab as "my" | "room";
             renderBody(modal);
         });
     }
+    tabBar.appendChild(myTab);
+    tabBar.appendChild(roomTab);
 
+    // Body
+    const body = document.createElement("div");
+    body.className = "emote-pack-modal-body";
+
+    modal.appendChild(header);
+    modal.appendChild(tabBar);
+    modal.appendChild(body);
     modalOverlay.appendChild(modal);
     document.body.appendChild(modalOverlay);
 
@@ -81,7 +101,7 @@ function renderBody(modal: HTMLElement): void {
     const body = modal.querySelector(".emote-pack-modal-body");
     if (!body) return;
 
-    body.innerHTML = "";
+    body.textContent = "";
 
     if (activeTab === "my") {
         renderMyPacks(body as HTMLElement);
@@ -94,11 +114,10 @@ function renderMyPacks(body: HTMLElement): void {
     const packs = packManager.getPacks().filter((p) => p.source.type === "user");
 
     if (packs.length === 0) {
-        body.innerHTML = `
-            <div class="emote-picker-empty">
-                You don't have any personal emote packs yet.
-            </div>
-        `;
+        const empty = document.createElement("div");
+        empty.className = "emote-picker-empty";
+        empty.textContent = "You don't have any personal emote packs yet.";
+        body.appendChild(empty);
     } else {
         for (const pack of packs) {
             body.appendChild(createPackCard(pack, true));
@@ -108,17 +127,22 @@ function renderMyPacks(body: HTMLElement): void {
     // "Create new pack" form
     const createSection = document.createElement("div");
     createSection.className = "emote-create-pack";
-    createSection.innerHTML = `
-        <input type="text" placeholder="New pack name..." id="emote-new-pack-name" />
-        <button id="emote-create-pack-btn">Create Pack</button>
-    `;
-    createSection.querySelector("#emote-create-pack-btn")?.addEventListener("click", () => {
-        const input = createSection.querySelector("#emote-new-pack-name") as HTMLInputElement;
-        const name = input.value.trim();
+
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.placeholder = "New pack name...";
+
+    const createBtn = document.createElement("button");
+    createBtn.textContent = "Create Pack";
+    createBtn.addEventListener("click", () => {
+        const name = nameInput.value.trim();
         if (!name) return;
         void createUserPack(name);
-        input.value = "";
+        nameInput.value = "";
     });
+
+    createSection.appendChild(nameInput);
+    createSection.appendChild(createBtn);
     body.appendChild(createSection);
 }
 
@@ -126,11 +150,10 @@ function renderRoomPacks(body: HTMLElement): void {
     const packs = packManager.getPacks().filter((p) => p.source.type === "room");
 
     if (packs.length === 0) {
-        body.innerHTML = `
-            <div class="emote-picker-empty">
-                No room emote packs found in your joined rooms.
-            </div>
-        `;
+        const empty = document.createElement("div");
+        empty.className = "emote-picker-empty";
+        empty.textContent = "No room emote packs found in your joined rooms.";
+        body.appendChild(empty);
         return;
     }
 
@@ -146,82 +169,87 @@ function createPackCard(pack: ImagePack, editable: boolean): HTMLDivElement {
     const images = pack.content.images ?? {};
     const count = Object.keys(images).length;
 
-    let actionsHtml = "";
+    // Header
+    const cardHeader = document.createElement("div");
+    cardHeader.className = "emote-pack-card-header";
+
+    const h3 = document.createElement("h3");
+    h3.textContent = pack.displayName;
+
+    const countSpan = document.createElement("span");
+    countSpan.className = "emote-count";
+    countSpan.textContent = `${count} emote${count === 1 ? "" : "s"}`;
+
+    cardHeader.appendChild(h3);
+    cardHeader.appendChild(countSpan);
+
+    // Actions
+    const actions = document.createElement("div");
+    actions.className = "emote-pack-card-actions";
+
     if (editable) {
-        actionsHtml = `
-            <div class="emote-pack-card-actions">
-                <button class="emote-card-add-btn">+ Add Emote</button>
-                <button class="emote-card-delete-btn">Delete Pack</button>
-            </div>
-        `;
-    } else {
-        const source = pack.source as { type: "room"; roomId: string };
-        actionsHtml = `
-            <div class="emote-pack-card-actions">
-                <button class="emote-card-subscribe-btn" data-room="${escapeAttr(source.roomId)}">
-                    Subscribe
-                </button>
-            </div>
-        `;
-    }
+        const addBtn = document.createElement("button");
+        addBtn.textContent = "+ Add Emote";
+        addBtn.addEventListener("click", () => showAddEmoteForm(card, pack));
 
-    card.innerHTML = `
-        <div class="emote-pack-card-header">
-            <h3>${escapeHtml(pack.displayName)}</h3>
-            <span class="emote-count">${count} emote${count === 1 ? "" : "s"}</span>
-            ${actionsHtml}
-        </div>
-        <div class="emote-pack-card-grid">
-            ${Object.entries(images)
-                .slice(0, 20) // Preview first 20
-                .map(
-                    ([sc, img]) =>
-                        `<img src="${escapeAttr(mxcToThumbnail(img.url, 64, 64))}" alt=":${escapeAttr(sc)}:" title=":${escapeAttr(sc)}:" loading="lazy" />`
-                )
-                .join("")}
-            ${count > 20 ? `<span style="padding:8px;font-size:12px;color:#737d8c">+${count - 20} more</span>` : ""}
-        </div>
-    `;
-
-    // Editable pack actions
-    if (editable) {
-        card.querySelector(".emote-card-add-btn")?.addEventListener("click", () => {
-            showAddEmoteForm(card, pack);
-        });
-
-        card.querySelector(".emote-card-delete-btn")?.addEventListener("click", () => {
+        const deleteBtn = document.createElement("button");
+        deleteBtn.textContent = "Delete Pack";
+        deleteBtn.addEventListener("click", () => {
             if (confirm("Delete this entire emote pack?")) {
                 void deleteUserPack();
             }
         });
 
-        // Make individual emotes removable on click
-        const emoteImgs = card.querySelectorAll(".emote-pack-card-grid img");
-        for (const img of emoteImgs) {
-            img.addEventListener("click", () => {
-                const shortcode = (img.getAttribute("alt") ?? "").replace(/^:|:$/g, "");
-                if (shortcode && confirm(`Remove :${shortcode}: from this pack?`)) {
-                    void removeEmoteFromUserPack(shortcode);
+        actions.appendChild(addBtn);
+        actions.appendChild(deleteBtn);
+    } else if (pack.source.type === "room") {
+        const subscribeBtn = document.createElement("button");
+        subscribeBtn.textContent = "Subscribe";
+        subscribeBtn.addEventListener("click", () => {
+            void packManager.subscribeToRoom(pack.source.type === "room" ? pack.source.roomId : "");
+        });
+        actions.appendChild(subscribeBtn);
+    }
+
+    cardHeader.appendChild(actions);
+    card.appendChild(cardHeader);
+
+    // Emote grid preview
+    const grid = document.createElement("div");
+    grid.className = "emote-pack-card-grid";
+
+    const entries = Object.entries(images).slice(0, 20);
+    for (const [sc, img] of entries) {
+        const imgEl = document.createElement("img");
+        imgEl.src = mxcToThumbnail(img.url, 64, 64);
+        imgEl.alt = `:${sc}:`;
+        imgEl.title = `:${sc}:`;
+        imgEl.loading = "lazy";
+
+        if (editable) {
+            imgEl.style.cursor = "pointer";
+            imgEl.addEventListener("click", () => {
+                if (confirm(`Remove :${sc}: from this pack?`)) {
+                    void removeEmoteFromUserPack(sc);
                 }
             });
-            (img as HTMLElement).style.cursor = "pointer";
         }
+
+        grid.appendChild(imgEl);
     }
 
-    // Room pack subscribe button
-    const subscribeBtn = card.querySelector(".emote-card-subscribe-btn");
-    if (subscribeBtn) {
-        subscribeBtn.addEventListener("click", () => {
-            const roomId = (subscribeBtn as HTMLElement).dataset.room!;
-            void packManager.subscribeToRoom(roomId);
-        });
+    if (count > 20) {
+        const moreSpan = document.createElement("span");
+        moreSpan.style.cssText = "padding:8px;font-size:12px;color:#737d8c";
+        moreSpan.textContent = `+${count - 20} more`;
+        grid.appendChild(moreSpan);
     }
 
+    card.appendChild(grid);
     return card;
 }
 
-function showAddEmoteForm(card: HTMLDivElement, pack: ImagePack): void {
-    // Remove existing form if any
+function showAddEmoteForm(card: HTMLDivElement, _pack: ImagePack): void {
     const existingForm = card.querySelector(".emote-form");
     if (existingForm) {
         existingForm.remove();
@@ -230,18 +258,25 @@ function showAddEmoteForm(card: HTMLDivElement, pack: ImagePack): void {
 
     const form = document.createElement("div");
     form.className = "emote-form";
-    form.innerHTML = `
-        <img class="emote-form-preview" src="" style="display:none" />
-        <button class="emote-form-upload">Upload Image</button>
-        <input type="text" placeholder="shortcode" style="flex:1" />
-        <button class="emote-form-add">Add</button>
-    `;
+
+    const previewImg = document.createElement("img");
+    previewImg.className = "emote-form-preview";
+    previewImg.style.display = "none";
+
+    const uploadBtn = document.createElement("button");
+    uploadBtn.className = "emote-form-upload";
+    uploadBtn.textContent = "Upload Image";
+
+    const shortcodeInput = document.createElement("input");
+    shortcodeInput.type = "text";
+    shortcodeInput.placeholder = "shortcode";
+    shortcodeInput.style.flex = "1";
+
+    const addBtn = document.createElement("button");
+    addBtn.className = "emote-form-add";
+    addBtn.textContent = "Add";
 
     let uploadedMxcUrl = "";
-    const previewImg = form.querySelector(".emote-form-preview") as HTMLImageElement;
-    const uploadBtn = form.querySelector(".emote-form-upload") as HTMLButtonElement;
-    const shortcodeInput = form.querySelector('input[type="text"]') as HTMLInputElement;
-    const addBtn = form.querySelector(".emote-form-add") as HTMLButtonElement;
 
     uploadBtn.addEventListener("click", () => {
         const fileInput = document.createElement("input");
@@ -267,7 +302,6 @@ function showAddEmoteForm(card: HTMLDivElement, pack: ImagePack): void {
                 previewImg.style.display = "block";
                 uploadBtn.textContent = "Replace";
 
-                // Auto-fill shortcode from filename
                 if (!shortcodeInput.value) {
                     shortcodeInput.value = file.name
                         .replace(/\.[^.]+$/, "")
@@ -294,6 +328,10 @@ function showAddEmoteForm(card: HTMLDivElement, pack: ImagePack): void {
         form.remove();
     });
 
+    form.appendChild(previewImg);
+    form.appendChild(uploadBtn);
+    form.appendChild(shortcodeInput);
+    form.appendChild(addBtn);
     card.appendChild(form);
 }
 
@@ -302,7 +340,8 @@ async function createUserPack(name: string): Promise<void> {
     if (!client) return;
 
     const existing = client.getAccountData(USER_EMOTES_EVENT);
-    const current = existing?.getContent() as unknown as PackContent | undefined;
+    const raw = existing?.getContent();
+    const current = raw && isPackContent(raw) ? raw as PackContent : undefined;
 
     const content: PackContent = {
         ...current,
@@ -315,7 +354,6 @@ async function createUserPack(name: string): Promise<void> {
     };
 
     await packManager.saveUserPack(content);
-    // Refresh the UI
     refreshModal();
 }
 
@@ -333,7 +371,8 @@ async function addEmoteToUserPack(shortcode: string, mxcUrl: string): Promise<vo
     if (!client) return;
 
     const existing = client.getAccountData(USER_EMOTES_EVENT);
-    const current = (existing?.getContent() ?? {}) as unknown as PackContent;
+    const raw = existing?.getContent() ?? {};
+    const current = isPackContent(raw) ? raw as PackContent : {};
 
     const content: PackContent = {
         ...current,
@@ -356,7 +395,8 @@ async function removeEmoteFromUserPack(shortcode: string): Promise<void> {
     if (!client) return;
 
     const existing = client.getAccountData(USER_EMOTES_EVENT);
-    const current = (existing?.getContent() ?? {}) as unknown as PackContent;
+    const raw = existing?.getContent() ?? {};
+    const current = isPackContent(raw) ? raw as PackContent : {};
 
     const images = { ...(current.images ?? {}) };
     delete images[shortcode];
@@ -374,22 +414,6 @@ function refreshModal(): void {
     if (!modalOverlay) return;
     const modal = modalOverlay.querySelector(".emote-pack-modal");
     if (modal) {
-        // Give the account data event time to propagate
         setTimeout(() => renderBody(modal as HTMLElement), 300);
     }
-}
-
-function escapeHtml(s: string): string {
-    const div = document.createElement("div");
-    div.textContent = s;
-    return div.innerHTML;
-}
-
-function escapeAttr(s: string): string {
-    return s
-        .replace(/&/g, "&amp;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
 }

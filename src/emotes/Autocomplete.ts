@@ -8,6 +8,7 @@ import type { ResolvedEmote } from "./types";
 
 let popup: HTMLDivElement | null = null;
 let composerEl: HTMLElement | null = null;
+let composerObserver: MutationObserver | null = null;
 let isActive = false;
 let currentQuery = "";
 let selectedIndex = 0;
@@ -17,7 +18,7 @@ let colonStartNode: Node | null = null;
 
 export function initAutocomplete(): void {
     // Watch for composer appearing/disappearing (room switches, etc.)
-    const composerObserver = new MutationObserver(() => {
+    composerObserver = new MutationObserver(() => {
         const newComposer = findComposer();
         if (newComposer && newComposer !== composerEl) {
             detachFromComposer();
@@ -34,6 +35,16 @@ export function initAutocomplete(): void {
     if (composer) attachToComposer(composer);
 
     createPopup();
+}
+
+export function teardownAutocomplete(): void {
+    composerObserver?.disconnect();
+    composerObserver = null;
+    detachFromComposer();
+    if (popup) {
+        popup.remove();
+        popup = null;
+    }
 }
 
 function findComposer(): HTMLElement | null {
@@ -169,20 +180,34 @@ function onBlur(): void {
     setTimeout(() => hidePopup(), 200);
 }
 
+/** Build popup items using DOM API (no innerHTML) */
 function renderPopup(): void {
     if (!popup) return;
 
-    popup.innerHTML = "";
+    popup.textContent = "";
     for (let i = 0; i < results.length; i++) {
         const emote = results[i];
         const item = document.createElement("div");
         item.className = "emote-autocomplete-item" + (i === selectedIndex ? " selected" : "");
         item.setAttribute("role", "option");
-        item.innerHTML = `
-            <img src="${escapeAttr(emote.httpUrl)}" alt=":${escapeAttr(emote.shortcode)}:" loading="lazy" />
-            <span class="emote-shortcode">:${escapeHtml(emote.shortcode)}:</span>
-            <span class="emote-pack-name">${escapeHtml(emote.packName)}</span>
-        `;
+
+        const img = document.createElement("img");
+        img.src = emote.httpUrl;
+        img.alt = `:${emote.shortcode}:`;
+        img.loading = "lazy";
+
+        const scSpan = document.createElement("span");
+        scSpan.className = "emote-shortcode";
+        scSpan.textContent = `:${emote.shortcode}:`;
+
+        const packSpan = document.createElement("span");
+        packSpan.className = "emote-pack-name";
+        packSpan.textContent = emote.packName;
+
+        item.appendChild(img);
+        item.appendChild(scSpan);
+        item.appendChild(packSpan);
+
         item.addEventListener("mousedown", (e) => {
             e.preventDefault(); // Prevent blur
             insertEmote(emote);
@@ -237,34 +262,34 @@ function insertEmote(emote: ResolvedEmote): void {
     sel.removeAllRanges();
     sel.addRange(range);
 
-    // Strategy 1: Try execCommand (works for basic contenteditable)
-    const html = `<img data-mx-emoticon src="${escapeAttr(emote.mxcUrl)}" alt=":${escapeAttr(emote.shortcode)}:" title=":${escapeAttr(emote.shortcode)}:" height="32" style="height:32px;vertical-align:middle;object-fit:contain;margin:0 2px" />`;
-    const inserted = document.execCommand("insertHTML", false, html);
+    // Insert emote using DOM Range API (safe, no execCommand)
+    range.deleteContents();
 
-    if (!inserted) {
-        // Strategy 2: Replace selection with plain text shortcode
-        // Delete the selected range and insert the shortcode text
-        range.deleteContents();
-        const replacement = `:${emote.shortcode}: `;
-        const textNode = document.createTextNode(replacement);
-        range.insertNode(textNode);
-        range.setStartAfter(textNode);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-        // Notify the editor of the change
-        composerEl.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: replacement }));
-    }
+    const img = document.createElement("img");
+    img.dataset.mxEmoticon = "";
+    img.src = emote.mxcUrl;
+    img.alt = `:${emote.shortcode}:`;
+    img.title = `:${emote.shortcode}:`;
+    img.height = 32;
+    img.style.height = "32px";
+    img.style.verticalAlign = "middle";
+    img.style.objectFit = "contain";
+    img.style.margin = "0 2px";
+
+    const space = document.createTextNode(" ");
+    const frag = document.createDocumentFragment();
+    frag.appendChild(img);
+    frag.appendChild(space);
+    range.insertNode(frag);
+
+    // Move cursor after the inserted content
+    range.setStartAfter(space);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    // Notify the editor of the change
+    composerEl.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
 
     hidePopup();
-}
-
-function escapeHtml(s: string): string {
-    const div = document.createElement("div");
-    div.textContent = s;
-    return div.innerHTML;
-}
-
-function escapeAttr(s: string): string {
-    return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
